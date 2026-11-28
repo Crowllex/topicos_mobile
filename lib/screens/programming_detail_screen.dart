@@ -96,6 +96,9 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
     if (state == AppLifecycleState.resumed) {
       _appIsForeground = true;
       _trackingAttempted = false;
+      // Reinicia el stream al volver a primer plano: Android puede haberlo
+      // pausado al aplicar restricciones de segundo plano o ahorro de batería.
+      if (_routeIsActive) _stopLocationTracking();
       _startAvailabilityRefresh();
       _refreshDetail();
     } else if (state == AppLifecycleState.inactive ||
