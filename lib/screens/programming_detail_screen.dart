@@ -51,6 +51,7 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
   StreamSubscription<Position>? _locationSubscription;
   Position? _pendingPosition;
   Timer? _routeRefreshTimer;
+  Timer? _locationRetryTimer;
   final List<LatLng> _routePoints = [];
   final List<DateTime?> _routePointTimes = [];
   final List<List<LatLng>> _routeSegments = [];
@@ -65,6 +66,7 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
   bool _sendingLocation = false;
   bool _mapReady = false;
   bool _appIsForeground = true;
+  bool _routeIsActive = false;
   Position? _currentPosition;
   String? _locationError;
   String? _locationSyncMessage;
@@ -501,6 +503,7 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
             _locationSyncMessage = 'Revisa los permisos y la señal de ubicación.';
           });
           _stopLocationTracking();
+          _scheduleLocationTrackingRetry();
         },
       );
 
@@ -520,7 +523,28 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
     }
   }
 
+  void _scheduleLocationTrackingRetry() {
+    if (!mounted || !_appIsForeground || !_routeIsActive) return;
+
+    _locationRetryTimer?.cancel();
+    _locationRetryTimer = Timer(const Duration(seconds: 8), () {
+      _locationRetryTimer = null;
+      if (!mounted ||
+          !_appIsForeground ||
+          !_routeIsActive ||
+          _locationSubscription != null ||
+          _trackingStarting) {
+        return;
+      }
+
+      _trackingAttempted = false;
+      unawaited(_startLocationTracking(retry: true));
+    });
+  }
+
   void _stopLocationTracking() {
+    _locationRetryTimer?.cancel();
+    _locationRetryTimer = null;
     final subscription = _locationSubscription;
     _locationSubscription = null;
     _pendingPosition = null;
@@ -728,10 +752,10 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
 
       // No dibujamos lecturas claramente imprecisas ni saltos imposibles:
       // contaminarían la distancia y producirían líneas fuera de la vía.
-      if (capturedPosition.accuracy > 50) {
+      if (capturedPosition.accuracy > 100) {
         setState(() {
           _locationSyncMessage =
-              'Se descartó una lectura GPS imprecisa (${capturedPosition.accuracy.toStringAsFixed(0)} m). Esperando una mejor señal.';
+              'La precisión GPS es demasiado baja (${capturedPosition.accuracy.toStringAsFixed(0)} m). Activa la ubicación precisa y espera una mejor señal.';
         });
         return;
       }
@@ -757,11 +781,15 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
 
       if (!mounted) return;
 
+      _locationRetryTimer?.cancel();
+      _locationRetryTimer = null;
       final stored = response['stored'] == true;
       setState(() {
         _locationError = null;
         _locationSyncMessage = stored
-            ? 'Ubicación guardada en el servidor.'
+            ? capturedPosition.accuracy > 50
+                ? 'Ubicación guardada con precisión limitada (±${capturedPosition.accuracy.toStringAsFixed(0)} m).'
+                : 'Ubicación guardada en el servidor.'
             : 'Coordenadas idénticas consecutivas. Se conserva el punto anterior.';
       });
 
@@ -1672,6 +1700,7 @@ class _ProgrammingDetailScreenState extends State<ProgrammingDetailScreen>
           final routeStarted = data['route_started'] == true;
           final routeFinished = data['route_finished'] == true;
           _routeIsFinished = routeFinished;
+          _routeIsActive = routeStarted && !routeFinished;
           final canFinish = data['can_finish_route'] == true;
           final startMessage = _value(
             data['start_message'],
